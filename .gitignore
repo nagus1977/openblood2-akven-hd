@@ -1,4 +1,4 @@
-# Only the converter, tests and documentation belong in this repository.
+# Source-only repository. Keep game archives, saves and builds private.
 *
 !.gitignore
 !.gitattributes
@@ -6,3 +6,39 @@
 !README.de.md
 !openblood2-hd.mjs
 !converter.test.mjs
+!project.test.mjs
+!Archives.cs
+!Classic.cs
+!Geometry.cs
+!Conversion.cs
+!MenuArt.cs
+!Installer.cs
+!Windows.cs
+!Presets.cs
+!Launcher.cs
+!Tests.cs
+!app.manifest
+!build.cmd
+!LICENSE
+!VERIFICATION.md
+!SHA256SUMS
+!.github/
+!.github/workflows/
+!.github/workflows/tests.yml
+!docs/
+!docs/LEVELS.md
+!profiles/
+!profiles/README.md
+!profiles/controls.cfg
+!profiles/preferences.cfg
+!profiles/autoexec.cfg
+!profiles/dgVoodoo.conf
+!profiles/dgVoodoo-5K.conf
+!docs/windows-de.png
+!docs/windows-en.png
+!docs/setup-de.png
+!docs/setup-en.png
+!docs/graphics-de.png
+!docs/graphics-en.png
+!docs/city-before.png
+!docs/city-after.png

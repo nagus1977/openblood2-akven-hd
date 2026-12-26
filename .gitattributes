@@ -1,3 +1,10 @@
 * text=auto eol=lf
 *.mjs text eol=lf
 *.md text eol=lf
+*.cmd text eol=crlf
+*.cs text eol=lf
+*.png binary
+profiles/autoexec.cfg text eol=crlf
+profiles/*.conf text eol=crlf
+profiles/controls.cfg text eol=lf
+profiles/preferences.cfg text eol=lf
