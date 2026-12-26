@@ -8,7 +8,7 @@ The two count columns show how often the converter chose a smaller supplied text
 
 **Alle 41 Karten wurden geladen und kurz gerendert.** Die beiden Zahlen pro Karte geben an, wie viele Texturzuordnungen eine kleinere Stufe verwenden. Ein Strich bedeutet, dass es für diese Karte keine zusätzliche Detailversion gibt. Die letzte Spalte zeigt den vom Spiel gemeldeten Texturspeicher im kurzen Test.
 
-[Original screenshot](city-before.png) · [HD screenshot](city-after.png) · [Upstream compatibility notes](https://github.com/demonixis/OpenBlood2/issues/27)
+[Original screenshot](https://github.com/user-attachments/assets/b29c7d9b-3e21-46b8-8445-480ceb2c20af) · [HD screenshot](https://github.com/user-attachments/assets/88a820c9-566c-42a3-8b8f-cedb45de8ad4) · [Upstream compatibility notes](https://github.com/demonixis/OpenBlood2/issues/27)
 
 ## The Chosen
 
