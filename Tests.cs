@@ -32,14 +32,36 @@ namespace BloodHD
             return new Settings{Port=port,Pack=Path.Combine(tmp,"Mod & Pack"),Game=Path.Combine(tmp,"Blood II"),
                 Output=output,Profile=Path.Combine(output,"Profil"),ExtraMaps=true};
         }
+        static void FixtureTests(string tmp)
+        {
+            var parent=new LocalFolder(tmp);
+            var store=parent.Subfolder("Test archives");
+            Reject(()=>ExistingInput(store.Root,store.Root),"test inputs must exist");
+            store.Create();
+            Is(ExistingInput(store.Root.ToUpperInvariant(),store.Root).Root==store.Root,
+                "use the discovered folder spelling for local tests");
+            Is(ExistingInput(store.Root,parent.Root,store.Root).Root==store.Root,"accept an explicit fixture root");
+            Reject(()=>ExistingInput(store.Root,parent.Root),"an existing child is not an allowed root");
+            Reject(()=>ExistingInput(parent.Root,store.Root),"an existing parent is not an allowed root");
+            Reject(()=>ExistingInput(Path.Combine(store.Root,".."),parent.Root),"reject relative segments before matching");
+            Reject(()=>ExistingInput(store.Root,"",null),"missing discovery results do not authorize a path");
+            var sample=new Fingerprint("sample.rez",3,Util.Hash(new byte[]{1,2,3}));
+            File.WriteAllBytes(store.FilePath(sample.Name),new byte[]{1,2,3});
+            string copy=parent.FilePath(sample.Name);
+            CopyFixture(store,sample,copy);
+            Is(File.ReadAllBytes(copy).SequenceEqual(new byte[]{1,2,3}),"copy a verified fixture into the test directory");
+            Reject(()=>CopyFixture(store,sample,copy),"never overwrite an existing fixture");
+            File.WriteAllBytes(store.FilePath(sample.Name),new byte[]{3,2,1});
+            string rejected=parent.FilePath("rejected.rez");
+            Reject(()=>CopyFixture(store,sample,rejected),"reject modified archive bytes before copying");
+            Is(!File.Exists(rejected),"no destination after a failed fixture check");
+        }
         static void SettingsPathTests(string tmp)
         {
             var parent=new LocalFolder(tmp);
             var store=parent.Subfolder("Änderungen & Einstellungen");
             Is(UserChoices.Read(store)==null && !Directory.Exists(store.Root),"reading a missing folder has no side effects");
-            Reject(()=>ExistingInput(store.Root),"test inputs must exist");
             store.Create();
-            Is(ExistingInput(store.Root).Root==store.Root,"accept an existing test input folder");
             Is(new LocalFolder(store.Root.Replace('\\','/')+"/").Root==store.Root,"normalize drive paths and keep Unicode");
             foreach(string name in new[]{"",".","..","..\\other","a/b","a\\b",store.Root,"name:stream","bad. ","bad.","NUL.cfg","com1.ini"})
                 Reject(()=>store.FilePath(name),"reject invalid settings name ["+name+"]");
@@ -235,29 +257,56 @@ namespace BloodHD
             var setup=new ClassicSetup(opt,"",false,true,false,2560,1440);
             Reject(()=>setup.Apply(delegate{},CancellationToken.None),"classic changes require successful preflight");
         }
-        static LocalFolder ExistingInput(string path)
+        // Arguments confirm an independently discovered root. Never use an argument for I/O.
+        static LocalFolder ExistingInput(string requested,params string[] candidates)
         {
-            var folder=new LocalFolder(path);
-            Util.Check(Directory.Exists(folder.Root),"Expected an existing test input directory");
-            return folder;
+            string selection=LocalFolder.FullDrivePath(requested);
+            foreach(string candidate in candidates)
+            {
+                if(String.IsNullOrWhiteSpace(candidate))continue;
+                string root=LocalFolder.FullDrivePath(candidate);
+                if(!String.Equals(selection,root,StringComparison.OrdinalIgnoreCase))continue;
+                var folder=new LocalFolder(root);
+                Util.Check(Directory.Exists(folder.Root),"Expected an existing test input directory");
+                return folder;
+            }
+            throw new InvalidDataException("Test folder does not match discovery or the designated fixture directory.");
         }
-        static void Integration(string tmp,LocalFolder game,LocalFolder port,LocalFolder pack,LocalFolder existing)
+        static void CopyFixture(LocalFolder source,Fingerprint item,string destination)
         {
+            // Hold the verified file open while copying it into a fresh test-owned file.
+            using(var input=Util.Open(source.FilePath(item.Name)))
+            {
+                if(item.Data==null)item.Verify(input,null);
+                else
+                {
+                    Util.Check(input.Length>=168 && input.Length<=Math.Max((long)item.Size*2,16*Util.MiB),
+                        "Unexpected size for the test archive");
+                    new Index(input).CheckEquivalent(item,delegate{});
+                }
+                input.Position=0;
+                using(var output=new FileStream(destination,FileMode.CreateNew,FileAccess.Write))
+                    input.CopyTo(output);
+            }
+        }
+        static void Integration(string tmp,string[] args)
+        {
+            var detected=Discovery.Detect(AppDomain.CurrentDomain.BaseDirectory);
+            var game=ExistingInput(args[1],detected.Game);
+            var port=ExistingInput(args[2],detected.Port);
+            var pack=ExistingInput(args[3],detected.Pack);
+            var existing=ExistingInput(args[4],detected.Output,Directory.GetCurrentDirectory());
+            Is(Directory.Exists(detected.Profile),"installed Steam and existing profile detection");
             var s=new Settings { Game=game.Root,Port=port.Root,Pack=pack.Root,Output=existing.Root,
                 Profile=Discovery.ProfileFor(existing.Root),ExtraMaps=true,Detail=true,Menu=true };
             var readOnly=new Installer(s,null,CancellationToken.None);
             readOnly.Run(true,false);
             Is(readOnly.Reused==5 && readOnly.Required==0,"full preflight and local archives");
-            var same=new Installer(s,null,CancellationToken.None);
-            same.Run(false,false);Is(same.Reused==5 && same.Created==0,"idempotent five-file build");
             foreach(Edition edition in Enum.GetValues(typeof(Edition)))
             foreach(bool nm in new[]{false,true}) {
                 Launch.Check(s,edition,nm,delegate{},CancellationToken.None);
                 Is(true,"verified targets "+edition+(nm?" expansion":" base"));
             }
-            var detected=Discovery.Detect(AppDomain.CurrentDomain.BaseDirectory);
-            Is(Util.Same(detected.Port,port.Root) && Util.Same(detected.Game,game.Root) && Util.Same(detected.Pack,pack.Root) &&
-                Directory.Exists(detected.Profile),"installed Steam and existing profile detection");
             // Interrupted commits and cancelled builds use a private synthetic destination.
             s.Output=Path.Combine(tmp,"clean");s.Profile=Path.Combine(s.Output,"Profil");
             var fail=new Installer(s,null,CancellationToken.None);
@@ -265,7 +314,7 @@ namespace BloodHD
             Reject(()=>fail.Run(false,false),"failure before publishing");
             Is(!Directory.EnumerateFileSystemEntries(s.Output).Any(),"partial files cleaned");
             var saved=Path.Combine(s.Output,".ob2-"+Guid.NewGuid().ToString("N")+"-"+Known.MenuOut.Name+".partial");
-            File.Copy(existing.FilePath(Known.MenuOut.Name),saved);
+            CopyFixture(existing,Known.MenuOut,saved);
             s.ExtraMaps=false;
             var baseOnly=new Installer(s,null,CancellationToken.None);
             baseOnly.Run(false,false);
@@ -274,9 +323,11 @@ namespace BloodHD
             var upgrade=new Installer(s,null,CancellationToken.None);
             upgrade.Run(false,false);
             Is(upgrade.Created==2 && upgrade.Reused==3,"add expansion without replacing base");
+            var same=new Installer(s,null,CancellationToken.None);
+            same.Run(false,false);Is(same.Reused==5 && same.Created==0,"idempotent five-file build");
             // Simulate a repack that changes only the 126-byte REZ title.
             string repack=Path.Combine(tmp,Known.Stock[2].Name);
-            File.Copy(game.FilePath(Known.Stock[2].Name),repack);
+            CopyFixture(game,Known.Stock[2],repack);
             using(var w=new FileStream(repack,FileMode.Open,FileAccess.Write)){w.Position=22;w.WriteByte(42);}
             int pos;
             using(var f=Util.Open(repack)){
@@ -297,12 +348,13 @@ namespace BloodHD
             fixture.Create();
             try
             {
+                FixtureTests(root);
                 SettingsPathTests(root);
                 LaunchPlanTests();
                 Synthetic(root);
                 ReferenceTests(root);
                 if(args.Length==5 && args[0]=="--local")
-                    Integration(root,ExistingInput(args[1]),ExistingInput(args[2]),ExistingInput(args[3]),ExistingInput(args[4]));
+                    Integration(root,args);
                 else if(args.Length>0)throw new Exception("Expected --local GAME PORT PACK EXISTING");
                 Console.WriteLine(passed+" checks passed.");return 0;
             }

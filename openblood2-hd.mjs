@@ -56,7 +56,7 @@ function options(argv) {
     check(!values.has(arg), 'Repeated option ' + arg);
     if (['--game', '--pack', '--out', '--verify'].includes(arg)) {
       const value = argv[++i];
-      check(value && !value.startsWith('--'), 'Expected a directory after ' + arg);
+      check(value?.trim() && !value.startsWith('--'), 'Expected a directory after ' + arg);
       values.set(arg, path.resolve(value));
     } else {
       check(['--check', '--retail-only'].includes(arg), 'Unknown option ' + arg);
@@ -64,29 +64,27 @@ function options(argv) {
     }
   }
   const game = values.get('--game');
-  const verify = values.get('--verify');
   const retailOnly = values.has('--retail-only');
-  if (verify) {
+  // Select a fixed operation from the validated switches. A path is never a mode flag.
+  if (values.has('--verify')) {
     check(values.size === 1 + Number(retailOnly), '--verify takes only a directory and optional --retail-only');
-    return { verify, retailOnly };
+    return { mode: 'verify', directory: values.get('--verify'), retailOnly };
   }
   check(game, 'Please specify --game DIR. Use --help for examples.');
   return {
-    game, retailOnly,
+    mode: values.has('--check') ? 'check' : 'convert', game, retailOnly,
     pack: values.get('--pack') ?? path.join(game, 'Custom'),
-    out: values.get('--out') ?? path.resolve('OpenBlood2-HD'),
-    dry: values.has('--check')
+    out: values.get('--out') ?? path.resolve('OpenBlood2-HD')
   };
 }
 
 // Files on case-sensitive systems may have a different extension case.
-function findFile(folder, name, optional = false) {
+function findFile(folder, name) {
   const hits = fs.readdirSync(folder).filter(s => s.toUpperCase() === name.toUpperCase());
-  if (!hits.length && optional) return null;
   check(hits.length, 'Missing ' + name + ' in ' + folder);
   check(hits.length === 1, 'Ambiguous filename ' + name + ' in ' + folder);
   const filename = path.join(folder, hits[0]);
-  check(fs.statSync(filename).isFile(), name + ' must be a regular file');
+  check(fs.lstatSync(filename).isFile(), name + ' must be a regular file, not a link');
   return filename;
 }
 
@@ -194,16 +192,19 @@ function indexRez(fd) {
   return { files, duplicates };
 }
 
+function requiredInputs(opt) {
+  // Only the expansion may be absent. Once selected, every input is mandatory.
+  const addon = 'BLOOD2NM.REZ';
+  const includeAddon = !opt.retailOnly && fs.readdirSync(opt.game).some(file => file.toUpperCase() === addon);
+  return [...INPUTS].filter(([name]) => name !== addon || includeAddon);
+}
+
 function withInputs(opt, run) {
   const open = [], archives = new Map(), duplicates = [];
   try {
-    for (const [name, expected] of INPUTS) {
-      const expansion = name === 'BLOOD2NM.REZ';
-      if (expansion && opt.retailOnly) continue;
+    for (const [name, expected] of requiredInputs(opt)) {
       const folder = name.startsWith('HD-') ? opt.pack : opt.game;
-      const src = findFile(folder, name, expansion);
-      if (!src) continue;
-      const fd = fs.openSync(src, 'r');
+      const fd = fs.openSync(findFile(folder, name), 'r');
       open.push(fd);
       // Verify before parsing, on the same descriptor used for conversion.
       verifyBytes(fd, name, expected);
@@ -847,14 +848,24 @@ function main(argv) {
   if (argv.length === 1 && argv[0] === '--version') return console.log(VERSION);
   check(Number(process.versions.node.split('.')[0]) >= 22, 'Use Node.js 22 or newer');
   const opt = options(argv);
-  if (opt.verify) {
-    verifyOutputs(opt.verify, opt.retailOnly);
-    return console.log('Verified the requested reference archives.');
+  switch (opt.mode) {
+    case 'verify':
+      verifyOutputs(opt.directory, opt.retailOnly);
+      return console.log('Verified the requested reference archives.');
+    case 'check':
+      withInputs(opt, plan);
+      return console.log('Input check complete. No output written.');
+    case 'convert':
+      return convert(opt);
+    default:
+      throw new Error('Unsupported operation');
   }
-  if (!opt.dry) checkDestination(opt.out);
+}
+
+function convert(opt) {
+  checkDestination(opt.out);
   withInputs(opt, inputs => {
     const bundles = plan(inputs);
-    if (opt.dry) return console.log('Input check complete. No output written.');
     checkDestination(opt.out);
     fs.mkdirSync(opt.out, { recursive: true });
     checkDestination(opt.out);
