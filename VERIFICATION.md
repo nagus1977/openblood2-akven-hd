@@ -2,6 +2,12 @@
 
 [English](README.md) · [Deutsch](README.de.md) · [Results for all 41 maps](docs/LEVELS.md) · [OpenBlood2 issue 27](https://github.com/demonixis/OpenBlood2/issues/27)
 
+## Settings paths after v2.0.0
+
+The source on this branch validates the selected folder and its immediate children before reading or writing settings. Use a full Windows drive path to a separate profile directory. Parent segments, device names, links and junctions are rejected. The launcher continues to use the same profile files and the same location for `settings-v2.json`. The offline suite includes checks for blocked destinations, locked controls, rollback and cleanup. The optional `--local` inputs must be existing directories.
+
+The results below refer to the earlier v2.0.0 build. No new launcher binary accompanies this source change.
+
 ## Launcher scan record
 
 **Two detections remain unresolved.** The following results refer only to this unsigned Windows x64 launcher built on 26 December 2026. They do not cover the separately obtained game, engine, plug-ins or mod. Independent scanner results can change. They cannot establish that a file is safe.

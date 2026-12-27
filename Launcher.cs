@@ -31,7 +31,7 @@ namespace BloodHD
             Application.SetCompatibleTextRenderingDefault(false);
             UserChoices settings=null;
             string error="";
-            try { settings=UserChoices.Read(UserChoices.Location); }
+            try { settings=UserChoices.Read(UserChoices.Store); }
             catch(Exception e) { error=e.Message; }
             if(settings==null)
             {
@@ -387,11 +387,11 @@ namespace BloodHD
             if(winTarget.SelectedIndex!=0)
             {
                 bool stock=winTarget.SelectedIndex==2;
-                string dir=Presets.PortDir(s,stock);
+                var dir=Presets.PortDir(s,stock);
                 string verify=Presets.CheckReference(dir,de,screen.Width,screen.Height);
                 if(!apply){Note(100,verify);return;}
                 string msg=(stock?T("OpenBlood2-Standardprofil","Stock OpenBlood2 profile"):"OpenBlood2 HD")+
-                    "\n"+dir+"\n\n"+screen.Width+" × "+screen.Height+T(" · 120 FPS · Maus invertiert"," · 120 FPS · inverted mouse")+
+                    "\n"+dir.Root+"\n\n"+screen.Width+" × "+screen.Height+T(" · 120 FPS · Maus invertiert"," · 120 FPS · inverted mouse")+
                     T("\n\nGrafik, Sprache, Ton und gesamte Tastenbelegung ersetzen? Bestehende Dateien werden unter Backups gesichert.",
                       "\n\nReplace video, language, sound and the whole binding map? Existing files will be saved in Backups.");
                 if(MessageBox.Show(this,msg,Text,MessageBoxButtons.OKCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.OK)return;
@@ -460,7 +460,7 @@ namespace BloodHD
         }
         void SaveChoices()
         {
-            ReadForm();choices.Save(UserChoices.Location);
+            ReadForm();choices.Save(UserChoices.Store);
         }
         void Detect()
         {
@@ -638,7 +638,7 @@ namespace BloodHD
             if(start)SaveChoices();
             Work((report,token)=>Launch.Check(s,mode,nm,report,token),delegate{
                 if(start){
-                    if(mode==Edition.HD){Util.SafeFolder(s.Profile);Directory.CreateDirectory(s.Profile);}
+                if(mode==Edition.HD)Launch.ValidateProfile(s).Create();
                     Launch.Start(psi,Launch.IsClassic(mode));
                     Note(100,T("Spiel gestartet.","Game started.")); WindowState=FormWindowState.Minimized;
                 }else Note(100,T("Programm und gewählte Archive geprüft.","Executable and selected archives verified."));
