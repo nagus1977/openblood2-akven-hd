@@ -55,11 +55,46 @@ test('rejects typos, duplicate and conflicting options', () => {
   for (const args of [
     ['--out'],
     ['--game', '--pack'],
+    ['--verify', '   '],
     ['--game', 'one', '--game', 'two'],
     ['--verify', 'one', '--game', 'two'],
     ['--gam', 'typo']
   ]) {
     assert.equal(run(...args).status, 1);
+  }
+});
+
+test('verification never accepts check or conversion options', t => {
+  const { dir } = fixture(t);
+  const target = path.join(dir, 'untouched');
+  for (const extra of [['--out', target], ['--pack', dir], ['--game', dir], ['--check']]) {
+    const result = run('--verify', dir, '--retail-only', ...extra);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--verify takes only/);
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('a base-only check still requires the mandatory archives', t => {
+  const { dir } = fixture(t);
+  for (const args of [['--game', dir, '--check'], ['--verify', dir]]) {
+    const result = run(...args, '--retail-only');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Missing (BLOOD2|Akven-OB2)\.REZ/);
+  }
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
+test('a directory cannot stand in for an archive', t => {
+  const { dir } = fixture(t);
+  const wrong = path.join(dir, 'BLOOD2.REZ');
+  fs.mkdirSync(wrong);
+  try {
+    const result = run('--game', dir, '--check');
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /must be a regular file/);
+  } finally {
+    fs.rmdirSync(wrong);
   }
 });
 
@@ -112,9 +147,14 @@ test('optional local archive checks', { skip: !game }, () => {
 });
 
 test('optional existing conversion matches the reference', { skip: !output }, () => {
+  // Do not probe a path from the environment or silently reduce coverage on a missing file.
+  const baseOnly = process.env.OB2_TEST_RETAIL_ONLY ?? '0';
+  assert.ok(baseOnly === '0' || baseOnly === '1', 'OB2_TEST_RETAIL_ONLY must be 0 or 1');
   const args = ['--verify', output];
-  if (!fs.existsSync(path.join(output, 'Akven-NM.REZ'))) args.push('--retail-only');
+  if (baseOnly === '1') args.push('--retail-only');
   const result = run(...args);
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /OK  Akven-OB2\.REZ/);
+  assert.equal(result.stdout.includes('OK  Akven-NM.REZ'), baseOnly === '0');
   assert.match(result.stdout, /Verified the requested reference archives/);
 });

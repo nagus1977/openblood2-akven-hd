@@ -6,7 +6,13 @@
 
 The source on this branch validates the selected folder and its immediate children before reading or writing settings. Use a full Windows drive path to a separate profile directory. Parent segments, device names, links and junctions are rejected. The launcher continues to use the same profile files and the same location for `settings-v2.json`. The offline suite includes checks for blocked destinations, locked controls, rollback and cleanup. The optional `--local` inputs must be existing directories.
 
-The results below refer to the earlier v2.0.0 build. No new launcher binary accompanies this source change.
+## Converter and test inputs after v2.0.0
+
+The JavaScript converter selects one operation from the validated switches. Only conversion can write output. The converter determines the list of required archives before opening them and checks each selected archive on the same file descriptor it uses for parsing. An absent expansion is optional during conversion. An archive that is present must pass verification. Use regular files for the archives. Links are rejected.
+
+The C# integration tests compare the requested locations with independently selected directories before reading the fixtures. They copy checked data into new files and run all write tests in a private temporary directory. The instructions below explain how to select a separate reference set.
+
+The scan and playtest results below refer to the earlier v2.0.0 build. No new launcher binary accompanies these source changes.
 
 ## Launcher scan record
 
@@ -91,4 +97,6 @@ The integration suite is for maintainers with all five overlays, the Steam game 
 bin\Tests.exe --local "C:\Games\Blood II" "C:\Games\OpenBlood2" "C:\Games\Blood II\Custom" "C:\Games\OpenBlood2\HD"
 ```
 
-It verifies launch targets without playing the game. It expects automatic discovery to point to that same installation. For the two optional JavaScript data checks, set `OB2_TEST_GAME`, `OB2_TEST_PACK` and `OB2_TEST_OUTPUT` to your own folders before running the Node tests. Keep all private data and logs off GitHub.
+The first three paths must match the game, port and pack found by automatic discovery. The fourth must match the detected HD folder or the current working directory. To check a separate set of five reference archives, change to that directory first and invoke the test program by its full path. The suite checks launch targets without starting the game.
+
+For the optional JavaScript checks, set `OB2_TEST_GAME`, `OB2_TEST_PACK` and `OB2_TEST_OUTPUT` to your own folders before running the Node tests. Output verification expects both campaigns by default. Set `OB2_TEST_RETAIL_ONLY=1` for a base-only output so a missing expansion cannot silently reduce test coverage. Keep all private data and logs off GitHub.
