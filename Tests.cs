@@ -88,6 +88,42 @@ namespace BloodHD
             Is(File.ReadAllText(file)=="unchanged" && Directory.GetFiles(valid.Root).Length==1,
                 "oversized settings cannot replace an existing file");
         }
+        static void LaunchPlanTests()
+        {
+            // Fixed Windows inputs keep argument tests independent of the host's temp directory.
+            // These are plans only. No directories are created and no process is started.
+            var s=Sample(@"C:\OpenBlood2 HD tests\Spiele & Mods (Ü)");
+            foreach(Edition edition in Enum.GetValues(typeof(Edition)))
+            foreach(bool nm in new[]{false,true})
+            {
+                var x=Launch.Plan(s,edition,nm,2560,1440);
+                bool classic=Launch.IsClassic(edition),hd=edition==Edition.HD;
+                Is(!x.UseShellExecute && x.WorkingDirectory==(classic?s.Game:s.Port) &&
+                   x.FileName==Path.Combine(x.WorkingDirectory,classic?"Client.exe":"blood2.exe") &&
+                   x.Arguments.Contains(classic?"BLOOD2NM.REZ":"--nightmares")==nm &&
+                   x.Arguments.Contains("Akven-NM.REZ")==(hd && nm) &&
+                   x.Arguments.Contains("Akven-OB2.REZ")==hd &&
+                   x.Arguments.Contains(@"Custom\HD-MENU.REZ")== (edition==Edition.Classic) &&
+                   (x.EnvironmentVariables["BLOOD2_USER_DIR"]==s.Profile)==hd,
+                   "launch plan "+edition+(nm?" expansion":" base"));
+            }
+            s.Detail=s.Menu=true;
+            var order=Launch.Plan(s,Edition.HD,true,1920,1080).Arguments;
+            int last=-1;
+            foreach(var k in s.Expected()){int at=order.IndexOf(k.Name,StringComparison.Ordinal);if(at<=last)throw new Exception("layer order");last=at;}
+            Is(last>=0 && s.Expected().Count==5,"full overlay order");
+            var bad=s.Copy();bad.Profile=bad.Game;
+            Reject(()=>Launch.ValidateProfile(bad),"game folder cannot become HD profile");
+            Is(order.StartsWith("--data-dir \""+s.Game+"\" --nightmares",StringComparison.Ordinal) &&
+                order.Contains("--rez \""+Path.Combine(s.Output,Known.Base.Name)+"\""),"quote game and archive paths as separate arguments");
+            var invalid=s.Copy();invalid.Port="relative";
+            Reject(()=>Launch.Plan(invalid,Edition.HD,false,1920,1080),"reject a relative working directory");
+            invalid=s.Copy();invalid.Game=@"C:\Games\..\other";
+            Reject(()=>Launch.Plan(invalid,Edition.Stock,false,1920,1080),"reject a parent segment in the data directory");
+            invalid=s.Copy();invalid.Output=s.Output+"\"";
+            Reject(()=>Launch.Plan(invalid,Edition.HD,false,1920,1080),"reject a quote in the archive directory");
+        }
+
         static void Synthetic(string tmp)
         {
             var s=Sample(tmp);
@@ -113,26 +149,6 @@ namespace BloodHD
             var reload=UserChoices.Read(store);
             Is(Directory.GetFiles(store.Root).Single()==Path.Combine(store.Root,"settings-v2.json"),"fixed settings name and no leftover staging files");
             Is(reload.German && reload.Mode==1 && reload.Paths.Pack==s.Pack && reload.Expansion && !reload.CheckUpdates,"saved folder preferences");
-            foreach(Edition edition in Enum.GetValues(typeof(Edition)))
-            foreach(bool nm in new[]{false,true})
-            {
-                var x=Launch.Plan(s,edition,nm,2560,1440);
-                bool classic=Launch.IsClassic(edition),hd=edition==Edition.HD;
-                Is(!x.UseShellExecute && x.WorkingDirectory==(classic?s.Game:s.Port) &&
-                   x.Arguments.Contains(classic?"BLOOD2NM.REZ":"--nightmares")==nm &&
-                   x.Arguments.Contains("Akven-NM.REZ")==(hd && nm) &&
-                   x.Arguments.Contains("Akven-OB2.REZ")==hd &&
-                   x.Arguments.Contains(@"Custom\HD-MENU.REZ")== (edition==Edition.Classic) &&
-                   (x.EnvironmentVariables["BLOOD2_USER_DIR"]==s.Profile)==hd,
-                   "launch plan "+edition+(nm?" expansion":" base"));
-            }
-            s.Detail=s.Menu=true;
-            var order=Launch.Plan(s,Edition.HD,true,1920,1080).Arguments;
-            int last=-1;
-            foreach(var k in s.Expected()){int at=order.IndexOf(k.Name,StringComparison.Ordinal);if(at<=last)throw new Exception("layer order");last=at;}
-            Is(last>=0 && s.Expected().Count==5,"full overlay order");
-            var bad=s.Copy();bad.Profile=bad.Game;
-            Reject(()=>Launch.ValidateProfile(bad),"game folder cannot become HD profile");
             Reject(()=>Presets.Apply(s,3,120,true,true),"unknown profile untouched");
             Is(File.ReadAllText(prefs)=="version=bad","old settings preserved");
             s.Profile=Path.Combine(s.Output,"HD Profile");
@@ -282,6 +298,7 @@ namespace BloodHD
             try
             {
                 SettingsPathTests(root);
+                LaunchPlanTests();
                 Synthetic(root);
                 ReferenceTests(root);
                 if(args.Length==5 && args[0]=="--local")

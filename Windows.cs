@@ -157,8 +157,8 @@ namespace BloodHD
         public const string WideNmSha="fbbb282daf808520c27d9fe867f9c95b204eb65df401fc83ad822eb04bf71d6a";
         static string Quote(string path)
         {
-            string p=Util.Full(path);
-            Util.Check(p.IndexOfAny(new[]{'"','\r','\n','\0'})<0 && Discovery.Local(p),"Local folder required");
+            string p=LocalFolder.FullDrivePath(path);
+            Util.Check(p.IndexOfAny(new[]{'"','\r','\n','\0'})<0,"Local folder required");
             return "\""+p+(p.EndsWith("\\",StringComparison.Ordinal)?"\\":"")+"\"";
         }
         internal static LocalFolder ValidateProfile(Settings s)
@@ -175,7 +175,7 @@ namespace BloodHD
         public static ProcessStartInfo Plan(Settings s,Edition mode,bool nightmare,int width,int height)
         {
             bool classic=IsClassic(mode);
-            string folder=Util.Full(classic?s.Game:s.Port);
+            string folder=LocalFolder.FullDrivePath(classic?s.Game:s.Port);
             var psi=new ProcessStartInfo { UseShellExecute=false, WorkingDirectory=folder,
                 FileName=Path.Combine(folder,classic?"Client.exe":"blood2.exe") };
             psi.EnvironmentVariables.Remove("BLOOD2_USER_DIR");
@@ -194,10 +194,11 @@ namespace BloodHD
                 psi.Arguments="--data-dir "+Quote(s.Game)+(nightmare?" --nightmares":"");
                 if(mode==Edition.HD)
                 {
+                    var output=new LocalFolder(s.Output);
                     var profile=ValidateProfile(s);
                     var needed=s.Copy();needed.ExtraMaps=nightmare;
                     psi.EnvironmentVariables["BLOOD2_USER_DIR"]=profile.Root;
-                    foreach(var f in needed.Expected())psi.Arguments+=" --rez "+Quote(Path.Combine(s.Output,f.Name));
+                    foreach(var f in needed.Expected())psi.Arguments+=" --rez "+Quote(output.FilePath(f.Name));
                 }
             }
             return psi;
@@ -283,18 +284,24 @@ namespace BloodHD
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))throw InvalidPath();
         }
 
-        internal LocalFolder(string folder)
+        // Check the original components before GetFullPath can collapse relative segments.
+        internal static string FullDrivePath(string path)
         {
-            if(!Discovery.Local(folder))throw InvalidPath();
-            string raw=folder.Replace('/','\\').TrimEnd('\\');
+            if(!Discovery.Local(path))throw InvalidPath();
+            string raw=path.Replace('/','\\').TrimEnd('\\');
             if(raw.Length<=3)throw InvalidPath();
             foreach(string part in raw.Substring(3).Split('\\'))CheckName(part);
 
             string full=Path.GetFullPath(raw);
             if(!full.StartsWith(raw.Substring(0,3),StringComparison.OrdinalIgnoreCase) || full.Length<=3)
                 throw InvalidPath();
-            Util.SafeFolder(full);
-            Root=full;
+            return full;
+        }
+
+        internal LocalFolder(string folder)
+        {
+            Root=FullDrivePath(folder);
+            Util.SafeFolder(Root);
         }
 
         string ChildPath(string name)
