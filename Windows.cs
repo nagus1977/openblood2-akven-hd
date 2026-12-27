@@ -40,9 +40,9 @@ namespace BloodHD
         {
             return !String.IsNullOrWhiteSpace(path) && Regex.IsMatch(path,@"^[a-zA-Z]:[\\/]");
         }
-        static string ReadReg(string path,string key)
+        static string ReadReg(string path,string valueName)
         {
-            try { return Registry.GetValue(path,key,"") as string; } catch(Exception) { return ""; }
+            try { return Registry.GetValue(path,valueName,"") as string; } catch(Exception) { return ""; }
         }
         static IEnumerable<string> GogGames()
         {
@@ -161,14 +161,15 @@ namespace BloodHD
             Util.Check(p.IndexOfAny(new[]{'"','\r','\n','\0'})<0 && Discovery.Local(p),"Local folder required");
             return "\""+p+(p.EndsWith("\\",StringComparison.Ordinal)?"\\":"")+"\"";
         }
-        public static void ValidateProfile(Settings s)
+        internal static LocalFolder ValidateProfile(Settings s)
         {
             Util.Check(!String.IsNullOrEmpty(s.Profile),
                 Util.T("Profil und Profile gefunden. Bitte den gewünschten Ordner wählen.","Both Profil and Profile exist. Choose your profile."));
-            Util.Check(!Util.Same(s.Profile,s.Output) && !Util.Same(s.Profile,s.Game) && !Util.Same(s.Profile,s.Port) &&
-                !Util.Same(s.Profile,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"OpenBlood2","Blood2")),
+            var profile=new LocalFolder(s.Profile);
+            Util.Check(!Util.Same(profile.Root,s.Output) && !Util.Same(profile.Root,s.Game) && !Util.Same(profile.Root,s.Port) &&
+                !Util.Same(profile.Root,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"OpenBlood2","Blood2")),
                 Util.T("Einen separaten Ordner für das HD-Profil wählen.","Choose a separate HD profile folder."));
-            Util.SafeFolder(s.Profile);
+            return profile;
         }
         public static bool IsClassic(Edition mode){return mode==Edition.Classic || mode==Edition.ClassicStock;}
         public static ProcessStartInfo Plan(Settings s,Edition mode,bool nightmare,int width,int height)
@@ -193,9 +194,9 @@ namespace BloodHD
                 psi.Arguments="--data-dir "+Quote(s.Game)+(nightmare?" --nightmares":"");
                 if(mode==Edition.HD)
                 {
-                    ValidateProfile(s);
+                    var profile=ValidateProfile(s);
                     var needed=s.Copy();needed.ExtraMaps=nightmare;
-                    psi.EnvironmentVariables["BLOOD2_USER_DIR"]=Util.Full(s.Profile);
+                    psi.EnvironmentVariables["BLOOD2_USER_DIR"]=profile.Root;
                     foreach(var f in needed.Expected())psi.Arguments+=" --rez "+Quote(Path.Combine(s.Output,f.Name));
                 }
             }
@@ -261,15 +262,97 @@ namespace BloodHD
         }
     }
 
+    // A trusted folder selection permits individual children, never arbitrary relative paths.
+    internal sealed class LocalFolder
+    {
+        internal readonly string Root;
+
+        static InvalidDataException InvalidPath()
+        {
+            return new InvalidDataException(Util.T("Ungültiger lokaler Pfad.","Invalid local path."));
+        }
+
+        static void CheckName(string name)
+        {
+            if(String.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars())>=0 ||
+               name.EndsWith(".",StringComparison.Ordinal) || name.EndsWith(" ",StringComparison.Ordinal))
+                throw InvalidPath();
+            // DOS device names also apply when followed by an extension.
+            string stem=name.Split('.')[0].TrimEnd(' ');
+            if(Regex.IsMatch(stem,@"\A(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³])\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))throw InvalidPath();
+        }
+
+        internal LocalFolder(string folder)
+        {
+            if(!Discovery.Local(folder))throw InvalidPath();
+            string raw=folder.Replace('/','\\').TrimEnd('\\');
+            if(raw.Length<=3)throw InvalidPath();
+            foreach(string part in raw.Substring(3).Split('\\'))CheckName(part);
+
+            string full=Path.GetFullPath(raw);
+            if(!full.StartsWith(raw.Substring(0,3),StringComparison.OrdinalIgnoreCase) || full.Length<=3)
+                throw InvalidPath();
+            Util.SafeFolder(full);
+            Root=full;
+        }
+
+        string ChildPath(string name)
+        {
+            CheckName(name);
+            string path=Path.GetFullPath(Path.Combine(Root,name));
+            if(!path.StartsWith(Root+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))
+                throw InvalidPath();
+            if(!String.Equals(Path.GetDirectoryName(path),Root,StringComparison.OrdinalIgnoreCase) ||
+               !String.Equals(Path.GetFileName(path),name,StringComparison.OrdinalIgnoreCase))
+                throw InvalidPath();
+            return path;
+        }
+
+        internal LocalFolder Subfolder(string name)
+        {
+            return new LocalFolder(ChildPath(name));
+        }
+
+        internal void Create()
+        {
+            Util.SafeFolder(Root);
+            Directory.CreateDirectory(Root);
+            Util.SafeFolder(Root);
+        }
+
+        internal string FilePath(string name)
+        {
+            string path=ChildPath(name);
+            Util.SafeFolder(Root);
+            FileAttributes attributes;
+            try { attributes=File.GetAttributes(path); }
+            catch(FileNotFoundException) { return path; }
+            catch(DirectoryNotFoundException) { return path; }
+            if((attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint))!=0)
+                throw InvalidPath();
+            return path;
+        }
+    }
+
     internal sealed class UserChoices
     {
         public Settings Paths = new Settings();
         public bool German=Util.German, CheckUpdates, Expansion;
         public int Mode;
         public long LastChecked;
-        public static string Location { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"OpenBlood2-HD","settings-v2.json"); } }
-        public static UserChoices Read(string file)
+        const string FileName="settings-v2.json";
+        internal static LocalFolder Store
         {
+            get
+            {
+                var parent=new LocalFolder(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+                return parent.Subfolder("OpenBlood2-HD");
+            }
+        }
+        internal static UserChoices Read(LocalFolder store)
+        {
+            string file=store.FilePath(FileName);
             if(!File.Exists(file))return null;
             Util.Check(new FileInfo(file).Length<=65536,"Settings size");
             var c=new JavaScriptSerializer {MaxJsonLength=65536,RecursionLimit=6}.Deserialize<UserChoices>(File.ReadAllText(file));
@@ -278,23 +361,26 @@ namespace BloodHD
                 Util.Check(path!=null && (path=="" || Discovery.Local(path)),"Settings folder");
             return c;
         }
-        public void Save(string file)
+        internal void Save(LocalFolder store)
         {
-            string parent=Path.GetDirectoryName(file);
-            Util.SafeFolder(parent);Directory.CreateDirectory(parent);
-            string temp=Path.Combine(parent,Guid.NewGuid().ToString("N")+".tmp");
-            using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write))
-            using(var writer=new StreamWriter(stream,new UTF8Encoding(false)))writer.Write(new JavaScriptSerializer().Serialize(this));
+            byte[] content=new UTF8Encoding(false,true).GetBytes(new JavaScriptSerializer().Serialize(this));
+            Util.Check(content.Length<=65536,"Settings size");
+            store.Create();
+            string tempName=Guid.NewGuid().ToString("N")+".tmp";
+            bool staged=false;
             try
             {
-                if(File.Exists(file))
+                using(var stream=new FileStream(store.FilePath(tempName),FileMode.CreateNew,FileAccess.Write,FileShare.None))
                 {
-                    Util.Check((File.GetAttributes(file)&FileAttributes.ReparsePoint)==0,"Settings link");
-                    File.Replace(temp,file,null);
+                    staged=true;
+                    stream.Write(content,0,content.Length);
                 }
+                string file=store.FilePath(FileName),temp=store.FilePath(tempName);
+                if(File.Exists(file))File.Replace(temp,file,null);
                 else File.Move(temp,file);
+                staged=false;
             }
-            finally { if(File.Exists(temp))File.Delete(temp); }
+            finally { if(staged)File.Delete(store.FilePath(tempName)); }
         }
     }
 

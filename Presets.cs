@@ -161,12 +161,6 @@ bind=weapon_slot_10 key 98";
             }
             return String.Join("\n",lines)+"\n";
         }
-        static string ReadExisting(string f)
-        {
-            if(!File.Exists(f))return null;
-            Util.Check((File.GetAttributes(f)&FileAttributes.ReparsePoint)==0 && new FileInfo(f).Length<131072,"Unexpected settings file");
-            return File.ReadAllText(f,new UTF8Encoding(false,true));
-        }
         internal static string Reference(string original,int width,int height,bool german)
         {
             Util.Check(width>=640 && height>=480 && width<=16384 && height<=16384,"Screen size");
@@ -186,93 +180,114 @@ bind=weapon_slot_10 key 98";
             }
             return String.Join("\n",lines)+"\n";
         }
-        internal static string PortDir(Settings s,bool stock)
+        internal static LocalFolder PortDir(Settings s,bool stock)
         {
             Util.Check(Discovery.Port(s.Port) && Util.HashFile(Path.Combine(s.Port,"blood2.exe"))==Launch.PortSha,
                 Util.T("Geprüftes OpenBlood2 0.7.0 auswählen.","Select the verified OpenBlood2 0.7.0 folder."));
-            if(!stock){Launch.ValidateProfile(s);return Util.Full(s.Profile);}
-            string parent=Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-            Util.Check(Discovery.Local(parent),"APPDATA");
-            string dir=Path.Combine(parent,"OpenBlood2","Blood2");
-            Util.SafeFolder(dir);return dir;
+            if(!stock)return Launch.ValidateProfile(s);
+            var parent=new LocalFolder(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData));
+            return parent.Subfolder("OpenBlood2").Subfolder("Blood2");
         }
-        internal static string CheckReference(string dir,bool german,int width,int height)
+
+        const string Preferences="preferences.cfg", Controls="controls.cfg";
+
+        static string ReadExisting(LocalFolder dir,string name)
         {
-            Util.SafeFolder(dir);
-            string prefs=Path.Combine(dir,"preferences.cfg"),binds=Path.Combine(dir,"controls.cfg");
-            Util.Check(!Directory.Exists(prefs) && !Directory.Exists(binds),"Invalid profile path");
-            Reference(ReadExisting(prefs),width,height,german);
-            string prior=ReadExisting(binds);
+            string file=dir.FilePath(name);
+            if(!File.Exists(file))return null;
+            Util.Check(new FileInfo(file).Length<131072,"Unexpected settings file");
+            return File.ReadAllText(file,new UTF8Encoding(false,true));
+        }
+
+        static string ReadControls(LocalFolder dir)
+        {
+            string prior=ReadExisting(dir,Controls);
             Util.Check(prior==null || prior.TrimStart().StartsWith("version=2\n",StringComparison.Ordinal) ||
                 prior.StartsWith("version=2\r\n",StringComparison.Ordinal),"Unsupported controls.cfg");
-            return Util.T("Profil geprüft. ","Profile checked. ")+dir;
+            return prior;
+        }
+
+        internal static string CheckReference(LocalFolder dir,bool german,int width,int height)
+        {
+            Reference(ReadExisting(dir,Preferences),width,height,german);
+            ReadControls(dir);
+            return Util.T("Profil geprüft. ","Profile checked. ")+dir.Root;
         }
         internal static string ApplyReference(Settings s,bool stock,bool german,int width,int height)
         {
-            string dir=PortDir(s,stock);
-            return WriteProfile(dir,3,120,true,true,original=>Reference(original,width,height,german));
+            return WriteProfile(PortDir(s,stock),3,120,true,true,original=>Reference(original,width,height,german));
         }
         public static string Apply(Settings s,int preset,int fps,bool controls,bool invert)
         {
-            Launch.ValidateProfile(s);
+            var dir=Launch.ValidateProfile(s);
             Util.Check(controls || preset!=0,Util.T("Zuerst ein Profil oder eine Steuerung auswählen.","Select graphics or control settings first."));
-            return WriteProfile(Util.Full(s.Profile),preset,fps,controls,invert,null);
+            return WriteProfile(dir,preset,fps,controls,invert,null);
         }
-        static string WriteProfile(string dir,int preset,int fps,bool controls,bool invert,Func<string,string> custom)
+        static string WriteProfile(LocalFolder dir,int preset,int fps,bool controls,bool invert,Func<string,string> custom)
         {
-            Util.SafeFolder(dir);
-            string prefs=Path.Combine(dir,"preferences.cfg"),binds=Path.Combine(dir,"controls.cfg");
-            string old=ReadExisting(prefs),newText=custom==null?Patch(old,preset,controls,invert,fps):custom(old);
+            string old=ReadExisting(dir,Preferences),newText=custom==null?Patch(old,preset,controls,invert,fps):custom(old);
             var change=new Dictionary<string,string>();
-            if(newText!=old)change.Add(prefs,newText);
+            if(newText!=old)change.Add(Preferences,newText);
             if(controls)
             {
-                string prior=ReadExisting(binds);
-                Util.Check(prior==null || prior.TrimStart().StartsWith("version=2\n",StringComparison.Ordinal) ||
-                    prior.StartsWith("version=2\r\n",StringComparison.Ordinal),"Unsupported controls.cfg");
+                string prior=ReadControls(dir);
                 string value=Modern.Replace("\r","")+"\n";
-                if(value!=prior)change.Add(binds,value);
+                if(value!=prior)change.Add(Controls,value);
             }
             return Save(dir,change);
         }
-        static string Save(string dir,Dictionary<string,string> change)
+
+        static string Save(LocalFolder dir,Dictionary<string,string> change)
         {
             if(change.Count==0)return Util.T("Einstellungen bereits aktiv.","Settings already active.");
             string suffix=DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff",Util.Inv)+"-"+Guid.NewGuid().ToString("N").Substring(0,8);
-            string backup=Path.Combine(dir,"Backups",suffix);
-            Util.SafeFolder(backup); Directory.CreateDirectory(backup);Util.SafeFolder(backup);
-            var files=new List<string>();
-            var temp=new List<string>();
+            var backup=dir.Subfolder("Backups").Subfolder(suffix);
+            Util.Check(!Directory.Exists(backup.Root),"Backup already exists");
+            backup.Create();
+
+            // Track only names we created. Recheck both folders before each move or rollback.
+            var written=new List<string>();
+            var replaced=new HashSet<string>();
+            var staged=new HashSet<string>();
             try
             {
                 foreach(var pair in change)
                 {
-                    string target=pair.Key;
-                    string path=Path.Combine(backup,Path.GetFileName(target)+".new");
-                    using(var f=new FileStream(path,FileMode.CreateNew,FileAccess.Write))
-                    using(var w=new StreamWriter(f,new UTF8Encoding(false)))w.Write(pair.Value);
-                    temp.Add(path);
+                    string name=pair.Key,tempName=name+".new";
+                    Util.Check(name==Preferences || name==Controls,"Unexpected profile file");
+                    using(var stream=new FileStream(backup.FilePath(tempName),FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    {
+                        staged.Add(tempName);
+                        using(var writer=new StreamWriter(stream,new UTF8Encoding(false)))writer.Write(pair.Value);
+                    }
+                    string target=dir.FilePath(name),temp=backup.FilePath(tempName);
                     if(File.Exists(target))
                     {
-                        ReadExisting(target);
-                        File.Replace(path,target,Path.Combine(backup,Path.GetFileName(target)));
+                        ReadExisting(dir,name);
+                        string original=backup.FilePath(name);
+                        Util.Check(!File.Exists(original),"Backup already exists");
+                        File.Replace(temp,target,original);
+                        replaced.Add(name);
                     }
-                    else File.Move(path,target);
-                    files.Add(target);
+                    else File.Move(temp,target);
+                    staged.Remove(tempName);
+                    written.Add(name);
                 }
             }
             catch
             {
-                foreach(string dest in files)
+                foreach(string name in written)
                 {
-                    string original=Path.Combine(backup,Path.GetFileName(dest));
-                    if(File.Exists(original))File.Replace(original,dest,null);
-                    else if(File.ReadAllText(dest)==change[dest])File.Delete(dest);
+                    // Never remove a file changed by someone else during the operation.
+                    if(ReadExisting(dir,name)!=change[name])continue;
+                    string target=dir.FilePath(name);
+                    if(replaced.Contains(name))File.Replace(backup.FilePath(name),target,null);
+                    else File.Delete(target);
                 }
                 throw;
             }
-            finally {foreach(string f in temp)if(File.Exists(f))File.Delete(f);}
-            return Directory.EnumerateFiles(backup).Any()?
+            finally { foreach(string name in staged)File.Delete(backup.FilePath(name)); }
+            return replaced.Count!=0?
                 Util.T("Gesichert unter ","Backup in ")+@"Backups\"+suffix:
                 Util.T("Neues Profil angelegt.","New profile created.");
         }

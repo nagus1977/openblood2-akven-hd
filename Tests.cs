@@ -32,6 +32,62 @@ namespace BloodHD
             return new Settings{Port=port,Pack=Path.Combine(tmp,"Mod & Pack"),Game=Path.Combine(tmp,"Blood II"),
                 Output=output,Profile=Path.Combine(output,"Profil"),ExtraMaps=true};
         }
+        static void SettingsPathTests(string tmp)
+        {
+            var parent=new LocalFolder(tmp);
+            var store=parent.Subfolder("Änderungen & Einstellungen");
+            Is(UserChoices.Read(store)==null && !Directory.Exists(store.Root),"reading a missing folder has no side effects");
+            Reject(()=>ExistingInput(store.Root),"test inputs must exist");
+            store.Create();
+            Is(ExistingInput(store.Root).Root==store.Root,"accept an existing test input folder");
+            Is(new LocalFolder(store.Root.Replace('\\','/')+"/").Root==store.Root,"normalize drive paths and keep Unicode");
+            foreach(string name in new[]{"",".","..","..\\other","a/b","a\\b",store.Root,"name:stream","bad. ","bad.","NUL.cfg","com1.ini"})
+                Reject(()=>store.FilePath(name),"reject invalid settings name ["+name+"]");
+            Reject(()=>parent.Subfolder(".."),"reject parent as backup folder");
+            Reject(()=>new LocalFolder(Path.Combine(tmp,"child","..","other")),"reject traversal before normalization");
+            Reject(()=>new LocalFolder("relative"),"reject relative profile");
+            Reject(()=>new LocalFolder(@"\\server\share"),"reject network path before access");
+            Reject(()=>new LocalFolder(Path.GetPathRoot(tmp)),"reject drive root");
+
+            var opts=new UserChoices {Paths=Sample(tmp)};
+            string settings=store.FilePath("settings-v2.json");
+            Directory.CreateDirectory(settings);
+            Reject(()=>UserChoices.Read(store),"reject a directory in place of the settings file");
+            Reject(()=>opts.Save(store),"cancel a settings write to a directory");
+            Is(Directory.Exists(settings) && Directory.GetFiles(store.Root).Length==0,"failed write cleans only its own staging file");
+
+            var profile=Sample(tmp);
+            profile.Profile=parent.Subfolder("Blocked profile").Root;
+            var dir=new LocalFolder(profile.Profile);
+            dir.Subfolder("controls.cfg").Create();
+            string sentinel=dir.FilePath("preferences.cfg");
+            string original=Presets.Reference(null,1920,1080,true);
+            Touch(sentinel,original);
+            Reject(()=>Presets.Apply(profile,1,60,true,false),"verify both profile targets before saving");
+            Is(File.ReadAllText(sentinel)==original && !Directory.Exists(dir.Subfolder("Backups").Root),
+                "failed preflight leaves existing preferences unchanged");
+
+            profile.Profile=parent.Subfolder("Locked profile").Root;
+            var locked=new LocalFolder(profile.Profile);
+            locked.Create();
+            string prefs=locked.FilePath("preferences.cfg"),controls=locked.FilePath("controls.cfg");
+            Touch(prefs,original);
+            Touch(controls,"version=2\n");
+            using(var hold=new FileStream(controls,FileMode.Open,FileAccess.Read,FileShare.Read))
+                Reject(()=>Presets.Apply(profile,1,60,true,false),"reject replacement while the controls file is locked");
+            Is(File.ReadAllText(prefs)==original && File.ReadAllText(controls)=="version=2\n" &&
+                !Directory.EnumerateFiles(locked.Root,"*.new",SearchOption.AllDirectories).Any(),
+                "rollback preserves both original files and removes staging files");
+
+            var valid=parent.Subfolder("Size check");
+            valid.Create();
+            string file=valid.FilePath("settings-v2.json");
+            Touch(file,"unchanged");
+            opts.Paths.Profile=new string('a',65537);
+            Reject(()=>opts.Save(valid),"reject settings above the read limit");
+            Is(File.ReadAllText(file)=="unchanged" && Directory.GetFiles(valid.Root).Length==1,
+                "oversized settings cannot replace an existing file");
+        }
         static void Synthetic(string tmp)
         {
             var s=Sample(tmp);
@@ -52,8 +108,10 @@ namespace BloodHD
             Touch(Path.Combine(tmp,"steamapps","libraryfolders.vdf"),"\"path\" \""+s.Game.Replace("\\","\\\\")+"\"");
             Is(Discovery.SteamLibraries(tmp).Last()==Path.Combine(s.Game,"steamapps","common"),"additional Steam library");
             var opts=new UserChoices {Paths=s,German=true,Mode=1,CheckUpdates=false,Expansion=true,LastChecked=321};
-            string file=Path.Combine(tmp,"settings.json");opts.Save(file);opts.Save(file);
-            var reload=UserChoices.Read(file);
+            var store=new LocalFolder(tmp).Subfolder("Launcher settings");
+            opts.Save(store);opts.Save(store);
+            var reload=UserChoices.Read(store);
+            Is(Directory.GetFiles(store.Root).Single()==Path.Combine(store.Root,"settings-v2.json"),"fixed settings name and no leftover staging files");
             Is(reload.German && reload.Mode==1 && reload.Paths.Pack==s.Pack && reload.Expansion && !reload.CheckUpdates,"saved folder preferences");
             foreach(Edition edition in Enum.GetValues(typeof(Edition)))
             foreach(bool nm in new[]{false,true})
@@ -161,10 +219,16 @@ namespace BloodHD
             var setup=new ClassicSetup(opt,"",false,true,false,2560,1440);
             Reject(()=>setup.Apply(delegate{},CancellationToken.None),"classic changes require successful preflight");
         }
-        static void Integration(string tmp,string game,string port,string pack,string existing)
+        static LocalFolder ExistingInput(string path)
         {
-            var s=new Settings { Game=game,Port=port,Pack=pack,Output=existing,
-                Profile=Discovery.ProfileFor(existing),ExtraMaps=true,Detail=true,Menu=true };
+            var folder=new LocalFolder(path);
+            Util.Check(Directory.Exists(folder.Root),"Expected an existing test input directory");
+            return folder;
+        }
+        static void Integration(string tmp,LocalFolder game,LocalFolder port,LocalFolder pack,LocalFolder existing)
+        {
+            var s=new Settings { Game=game.Root,Port=port.Root,Pack=pack.Root,Output=existing.Root,
+                Profile=Discovery.ProfileFor(existing.Root),ExtraMaps=true,Detail=true,Menu=true };
             var readOnly=new Installer(s,null,CancellationToken.None);
             readOnly.Run(true,false);
             Is(readOnly.Reused==5 && readOnly.Required==0,"full preflight and local archives");
@@ -176,7 +240,7 @@ namespace BloodHD
                 Is(true,"verified targets "+edition+(nm?" expansion":" base"));
             }
             var detected=Discovery.Detect(AppDomain.CurrentDomain.BaseDirectory);
-            Is(Util.Same(detected.Port,port) && Util.Same(detected.Game,game) && Util.Same(detected.Pack,pack) &&
+            Is(Util.Same(detected.Port,port.Root) && Util.Same(detected.Game,game.Root) && Util.Same(detected.Pack,pack.Root) &&
                 Directory.Exists(detected.Profile),"installed Steam and existing profile detection");
             // Interrupted commits and cancelled builds use a private synthetic destination.
             s.Output=Path.Combine(tmp,"clean");s.Profile=Path.Combine(s.Output,"Profil");
@@ -185,7 +249,7 @@ namespace BloodHD
             Reject(()=>fail.Run(false,false),"failure before publishing");
             Is(!Directory.EnumerateFileSystemEntries(s.Output).Any(),"partial files cleaned");
             var saved=Path.Combine(s.Output,".ob2-"+Guid.NewGuid().ToString("N")+"-"+Known.MenuOut.Name+".partial");
-            File.Copy(Path.Combine(existing,Known.MenuOut.Name),saved);
+            File.Copy(existing.FilePath(Known.MenuOut.Name),saved);
             s.ExtraMaps=false;
             var baseOnly=new Installer(s,null,CancellationToken.None);
             baseOnly.Run(false,false);
@@ -196,7 +260,7 @@ namespace BloodHD
             Is(upgrade.Created==2 && upgrade.Reused==3,"add expansion without replacing base");
             // Simulate a repack that changes only the 126-byte REZ title.
             string repack=Path.Combine(tmp,Known.Stock[2].Name);
-            File.Copy(Path.Combine(game,Known.Stock[2].Name),repack);
+            File.Copy(game.FilePath(Known.Stock[2].Name),repack);
             using(var w=new FileStream(repack,FileMode.Open,FileAccess.Write)){w.Position=22;w.WriteByte(42);}
             int pos;
             using(var f=Util.Open(repack)){
@@ -211,13 +275,17 @@ namespace BloodHD
         [STAThread]
         public static int Main(string[] args)
         {
-            string root=Path.Combine(Path.GetTempPath(),"OB2-fixture-"+Guid.NewGuid().ToString("N"));
-            Util.SafeFolder(root);Directory.CreateDirectory(root);
+            var fixture=new LocalFolder(Path.GetTempPath()).Subfolder("OB2-fixture-"+Guid.NewGuid().ToString("N"));
+            string root=fixture.Root;
+            Util.Check(!Directory.Exists(root),"Test directory already exists");
+            fixture.Create();
             try
             {
+                SettingsPathTests(root);
                 Synthetic(root);
                 ReferenceTests(root);
-                if(args.Length==5 && args[0]=="--local")Integration(root,args[1],args[2],args[3],args[4]);
+                if(args.Length==5 && args[0]=="--local")
+                    Integration(root,ExistingInput(args[1]),ExistingInput(args[2]),ExistingInput(args[3]),ExistingInput(args[4]));
                 else if(args.Length>0)throw new Exception("Expected --local GAME PORT PACK EXISTING");
                 Console.WriteLine(passed+" checks passed.");return 0;
             }
